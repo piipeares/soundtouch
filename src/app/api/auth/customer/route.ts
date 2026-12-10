@@ -21,6 +21,7 @@ import {
   DATABASE_CONFIG_ERROR,
   isDatabaseConfigured,
 } from "@/lib/store/db";
+import { notifyNewUser } from "@/lib/notifications";
 
 // Cookie customer_session: httpOnly + sameSite strict + secure en prod,
 // 24h (SESSION_MAX_AGE) — mismo estándar que la admin_session del V2.
@@ -177,6 +178,9 @@ export async function POST(request: NextRequest) {
         createSessionToken(user.email, "customer"),
         CUSTOMER_SESSION_COOKIE_OPTIONS
       );
+
+      // Bienvenida + aviso al admin (no-op si el email no está configurado).
+      await notifyNewUser(user.email, user.name ?? null);
 
       return NextResponse.json({ ok: true, email: user.email }, { status: 201 });
     }
