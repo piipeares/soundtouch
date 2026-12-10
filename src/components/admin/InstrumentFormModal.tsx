@@ -282,7 +282,7 @@ export default function InstrumentFormModal({
               </label>
               <input
                 id="image"
-                type="url"
+                type="text"
                 value={form.image}
                 onChange={(e) => update({ image: e.target.value })}
                 className={inputClasses}
