@@ -1,24 +1,20 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { hashPassword } from "@/lib/auth";
+import { getDb } from "@/lib/store/db";
 
-// Store de usuarios sobre un archivo JSON local: data/users.json.
-// Mismo patrón que instruments.ts: seed/reseed automático si el archivo
-// falta o está corrupto, y escrituras serializadas con un mutex en memoria
-// (promise chain) para evitar write races entre requests concurrentes.
+// Store de usuarios sobre Supabase (Postgres).
 //
-// Backend-only: no revalida páginas (los usuarios no afectan páginas
-// server-rendered; la sesión se maneja por cookie firmada).
+// Antes este store escribía `data/users.json` con node:fs. Eso nunca podía
+// funcionar en Vercel: el filesystem de las functions es read-only (salvo
+// /tmp) y `data/` está gitignored, así que el primer registro/login moría con
+// EROFS. Ahora la persistencia es real y multi-instancia.
 //
-// Shape: { users: Array<{ id, email, passwordHash, createdAt, updatedAt }> }
+// Shape de la tabla public.users (ver supabase/schema.sql):
+//   id uuid PK, email text UNIQUE, password_hash text, name text,
+//   created_at timestamptz, updated_at timestamptz
+//
 // El passwordHash es un string PHC autodescriptivo scrypt con salt embebido
-// (ver src/lib/auth.ts). NUNCA exponer passwordHash fuera de este módulo o
-// de auth — las respuestas de API no deben contener hashes ni salts.
-//
-// LÍMITE (ver README): store de archivo local = single-process. Sirve para
-// dev y un VPS de instancia única; en serverless multi-instancia el
-// filesystem no es compartido y se necesitaría una DB real.
+// (ver src/lib/auth.ts). NUNCA exponer passwordHash fuera de este módulo o de
+// auth — las respuestas de API no deben contener hashes ni salts.
 
 export interface User {
   id: string;
@@ -30,85 +26,42 @@ export interface User {
   updatedAt: number;
 }
 
-export interface UsersFile {
-  users: User[];
-}
-
-const DATA_DIR = path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "users.json");
-
-// ---------------------------------------------------------------------------
-// Mutex: encadena promesas para serializar las escrituras.
-// ---------------------------------------------------------------------------
-let writeChain: Promise<unknown> = Promise.resolve();
-
-function withWriteLock<T>(action: () => T | Promise<T>): Promise<T> {
-  const run = writeChain.then(action);
-  // Si falla, la cadena sigue viva para los próximos requests.
-  writeChain = run.catch(() => undefined);
-  return run;
-}
-
-function isUser(value: unknown): value is User {
-  if (value === null || typeof value !== "object") return false;
-  const user = value as User;
-  return (
-    typeof user.id === "string" &&
-    typeof user.email === "string" &&
-    typeof user.passwordHash === "string" &&
-    typeof user.createdAt === "number" &&
-    typeof user.updatedAt === "number"
-  );
-}
-
-function isUsersFile(value: unknown): value is UsersFile {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    Array.isArray((value as UsersFile).users) &&
-    (value as UsersFile).users.every(isUser)
-  );
-}
-
-/**
- * Siembra (o re-siembra) el archivo con un store VACÍO. El usuario demo se
- * siembra aparte en ensureDemoUser(): requiere hashing scrypt ASYNC, y el
- * seed del archivo es síncrono (patrón instruments.ts).
- */
-function seedStore(): UsersFile {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(DATA_FILE, JSON.stringify({ users: [] }, null, 2), "utf8");
-  return { users: [] };
-}
-
-function readRaw(): User[] {
-  try {
-    const raw = readFileSync(DATA_FILE, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (isUsersFile(parsed)) return [...parsed.users];
-    // Archivo presente pero con shape inválido → reseed controlado.
-    console.warn(
-      "[store] data/users.json con formato inesperado; reseed a store vacío"
-    );
-    return seedStore().users;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") {
-      // Primera corrida: el archivo todavía no existe.
-      return seedStore().users;
-    }
-    // JSON corrupto u otro error de lectura → reseed controlado.
-    console.warn(
-      "[store] no se pudo leer data/users.json; reseed a store vacío:",
-      error
-    );
-    return seedStore().users;
+/** Error de email duplicado (violación del UNIQUE de Postgres: código 23505). */
+export class DuplicateEmailError extends Error {
+  constructor(email: string) {
+    super(`Ya existe una cuenta con el email ${email}`);
+    this.name = "DuplicateEmailError";
   }
 }
 
-function writeRaw(users: User[]): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(DATA_FILE, JSON.stringify({ users }, null, 2), "utf8");
+interface UserRow {
+  id: string;
+  email: string;
+  password_hash: string;
+  name: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const USER_COLUMNS = "id,email,password_hash,name,created_at,updated_at";
+
+function mapUser(row: UserRow): User {
+  const createdAt = Date.parse(row.created_at);
+  const updatedAt = Date.parse(row.updated_at);
+  return {
+    id: row.id,
+    email: row.email,
+    passwordHash: row.password_hash,
+    name: row.name ?? undefined,
+    createdAt: Number.isNaN(createdAt) ? Date.now() : createdAt,
+    updatedAt: Number.isNaN(updatedAt) ? Date.now() : updatedAt,
+  };
+}
+
+function logDbError(operation: string, error: unknown): void {
+  // El objeto completo de PostgrestError trae `hint` y `code`, que suelen
+  // explicar la causa real; loguear solo message lo esconde.
+  console.error(`[users] ${operation} falló:`, error);
 }
 
 /** Normaliza un email: trim + lowercase (única forma de comparar emails). */
@@ -116,64 +69,66 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-// ---------------------------------------------------------------------------
-// API pública
-// ---------------------------------------------------------------------------
-
-/** Lista completa de usuarios (auto-siembra si falta/corrompe el archivo). */
-export function readUsers(): User[] {
-  return readRaw();
-}
-
 /** Busca un usuario por email normalizado (trim + lowercase). */
-export function getUserByEmail(email: string): User | undefined {
-  const normalized = normalizeEmail(email);
-  return readRaw().find((user) => user.email === normalized);
+export async function getUserByEmail(email: string): Promise<User | undefined> {
+  const { data, error } = await getDb()
+    .from("users")
+    .select(USER_COLUMNS)
+    .eq("email", normalizeEmail(email))
+    .maybeSingle();
+
+  if (error) {
+    logDbError("getUserByEmail", error);
+    throw new Error("No se pudo leer el usuario en la base de datos");
+  }
+  return data ? mapUser(data as UserRow) : undefined;
 }
 
 /**
  * Crea un usuario con su password YA HASHADA (nunca en claro). El email se
- * normaliza antes de persistir. Escritura serializada (mutex).
+ * normaliza antes de persistir. Lanza DuplicateEmailError si ya existe
+ * (carrera entre el chequeo del route y el insert).
  */
-export function createUser(email: string, passwordHash: string): Promise<User> {
-  return withWriteLock(() => {
-    const users = readRaw();
-    const now = Date.now();
-    const user: User = {
-      id: randomUUID(),
-      email: normalizeEmail(email),
-      passwordHash,
-      createdAt: now,
-      updatedAt: now,
-    };
-    writeRaw([...users, user]);
-    return user;
-  });
+export async function createUser(
+  email: string,
+  passwordHash: string
+): Promise<User> {
+  const normalized = normalizeEmail(email);
+  const { data, error } = await getDb()
+    .from("users")
+    .insert({ email: normalized, password_hash: passwordHash })
+    .select(USER_COLUMNS)
+    .single();
+
+  if (error) {
+    if (error.code === "23505") throw new DuplicateEmailError(normalized);
+    logDbError("createUser", error);
+    throw new Error("No se pudo crear el usuario en la base de datos");
+  }
+  return mapUser(data as UserRow);
 }
 
 /**
  * Actualiza el nombre de perfil de un usuario (trim + límite de 60 chars).
  * Devuelve el usuario actualizado o undefined si el email no existe.
  */
-export function updateUserName(
+export async function updateUserName(
   email: string,
   name: string
 ): Promise<User | undefined> {
   const trimmed = name.trim().slice(0, 60);
-  return withWriteLock(() => {
-    const users = readRaw();
-    const index = users.findIndex((user) => user.email === normalizeEmail(email));
-    if (index === -1) return undefined;
-    const updated: User = {
-      ...users[index],
-      name: trimmed,
-      updatedAt: Date.now(),
-    };
-    const next = [...users];
-    next[index] = updated;
-    writeRaw(next);
-    return updated;
-  });
+  const { data, error } = await getDb()
+    .from("users")
+    .update({ name: trimmed, updated_at: new Date().toISOString() })
+    .eq("email", normalizeEmail(email))
+    .select(USER_COLUMNS)
+    .maybeSingle();
+
+  if (error) {
+    logDbError("updateUserName", error);
+    throw new Error("No se pudo actualizar el usuario en la base de datos");
+  }
+  return data ? mapUser(data as UserRow) : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -193,26 +148,37 @@ function readDemoCredentials(): { email: string; password: string } | null {
 }
 
 /**
- * Siembra el usuario demo si el store está vacío. Idempotente y serializado
- * (mutex): una segunda llamada concurrente no duplica el usuario. Devuelve el
- * usuario creado o null (store no vacío, o demo no configurado en env).
+ * Siembra el usuario demo si el store está vacío. Idempotente: la unique de
+ * email evita duplicados si dos requests concurrentes intentan sembrarlo.
+ * Devuelve el usuario creado o null (store no vacío, demo no configurado, o
+ * carrera perdida contra otro seed).
  */
 export async function ensureDemoUser(): Promise<User | null> {
   const demo = readDemoCredentials();
   if (!demo) return null;
-  return withWriteLock(async () => {
-    const users = readRaw();
-    if (users.length > 0) return null;
-    const passwordHash = await hashPassword(demo.password);
-    const now = Date.now();
-    const user: User = {
-      id: randomUUID(),
-      email: normalizeEmail(demo.email),
-      passwordHash,
-      createdAt: now,
-      updatedAt: now,
-    };
-    writeRaw([user]);
-    return user;
-  });
+
+  const db = getDb();
+  const { count, error: countError } = await db
+    .from("users")
+    .select("id", { count: "exact", head: true });
+
+  if (countError) {
+    logDbError("ensureDemoUser (count)", countError);
+    throw new Error("No se pudo verificar el store de usuarios");
+  }
+  if ((count ?? 0) > 0) return null;
+
+  const passwordHash = await hashPassword(demo.password);
+  const { data, error } = await db
+    .from("users")
+    .insert({ email: normalizeEmail(demo.email), password_hash: passwordHash })
+    .select(USER_COLUMNS)
+    .single();
+
+  if (error) {
+    if (error.code === "23505") return null; // otro request ganó la carrera
+    logDbError("ensureDemoUser (insert)", error);
+    throw new Error("No se pudo sembrar el usuario demo");
+  }
+  return mapUser(data as UserRow);
 }

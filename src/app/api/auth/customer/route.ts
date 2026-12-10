@@ -10,12 +10,17 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import {
+  DuplicateEmailError,
   createUser,
   ensureDemoUser,
   getUserByEmail,
   normalizeEmail,
   updateUserName,
 } from "@/lib/store/users";
+import {
+  DATABASE_CONFIG_ERROR,
+  isDatabaseConfigured,
+} from "@/lib/store/db";
 
 // Cookie customer_session: httpOnly + sameSite strict + secure en prod,
 // 24h (SESSION_MAX_AGE) — mismo estándar que la admin_session del V2.
@@ -58,12 +63,26 @@ export async function GET() {
   if (!session) {
     return NextResponse.json({ authenticated: false }, { status: 401 });
   }
-  const user = getUserByEmail(session.email);
-  return NextResponse.json({
-    authenticated: true,
-    email: session.email,
-    name: user?.name ?? null,
-  });
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json(
+      { authenticated: false, error: DATABASE_CONFIG_ERROR },
+      { status: 503 }
+    );
+  }
+  try {
+    const user = await getUserByEmail(session.email);
+    return NextResponse.json({
+      authenticated: true,
+      email: session.email,
+      name: user?.name ?? null,
+    });
+  } catch (error) {
+    console.error("[auth/customer] GET falló:", error);
+    return NextResponse.json(
+      { authenticated: false, error: "No se pudo leer la cuenta" },
+      { status: 500 }
+    );
+  }
 }
 
 /**
@@ -92,9 +111,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  // El demo user (WU1/1.2) se siembra en dev desde el primer POST — si
-  // DEMO_USER_PASSWORD está en env, existe para probar sin registrarse.
-  await ensureDemoUser();
+  // Sin base de datos no hay dónde persistir usuarios: 503 claro en vez de 500.
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
+  }
+
+  // El demo user se siembra desde el primer POST — si DEMO_USER_PASSWORD está
+  // en env, existe para probar sin registrarse. Best-effort: un fallo de seed
+  // no debe bloquear el login/registro de un usuario real.
+  try {
+    await ensureDemoUser();
+  } catch (error) {
+    console.error("[auth/customer] no se pudo sembrar el demo user:", error);
+  }
 
   let body: unknown;
   try {
@@ -119,27 +148,50 @@ export async function POST(request: NextRequest) {
 
   const normalizedEmail = normalizeEmail(email);
 
-  if (intent === "register") {
-    if (!isValidEmail(normalizedEmail)) {
-      return NextResponse.json({ error: "Email inválido" }, { status: 400 });
-    }
-    if (password.length < 8) {
-      return NextResponse.json(
-        { error: "La contraseña debe tener al menos 8 caracteres" },
-        { status: 400 }
+  try {
+    if (intent === "register") {
+      if (!isValidEmail(normalizedEmail)) {
+        return NextResponse.json({ error: "Email inválido" }, { status: 400 });
+      }
+      if (password.length < 8) {
+        return NextResponse.json(
+          { error: "La contraseña debe tener al menos 8 caracteres" },
+          { status: 400 }
+        );
+      }
+      // Duplicado case-insensitive ANTES de hashear: no se re-hashea nada.
+      // getUserByEmail normaliza (trim + lowercase), "A@x.com" === "a@x.com".
+      if (await getUserByEmail(normalizedEmail)) {
+        return NextResponse.json(
+          { error: "Ya existe una cuenta con ese email" },
+          { status: 409 }
+        );
+      }
+
+      const passwordHash = await hashPassword(password);
+      const user = await createUser(normalizedEmail, passwordHash);
+
+      const cookieStore = await cookies();
+      cookieStore.set(
+        CUSTOMER_SESSION_COOKIE,
+        createSessionToken(user.email, "customer"),
+        CUSTOMER_SESSION_COOKIE_OPTIONS
       );
-    }
-    // Duplicado case-insensitive ANTES de hashear: no se re-hashea nada.
-    // getUserByEmail normaliza (trim + lowercase), "A@x.com" === "a@x.com".
-    if (getUserByEmail(normalizedEmail)) {
-      return NextResponse.json(
-        { error: "Ya existe una cuenta con ese email" },
-        { status: 409 }
-      );
+
+      return NextResponse.json({ ok: true, email: user.email }, { status: 201 });
     }
 
-    const passwordHash = await hashPassword(password);
-    const user = await createUser(normalizedEmail, passwordHash);
+    // intent === "login"
+    const user = await getUserByEmail(normalizedEmail);
+    // Timing consistente: si el email no existe se verifica contra el
+    // DUMMY_HASH (mismo costo scrypt) — la respuesta es SIEMPRE el mismo 401.
+    const passwordMatches = await verifyPassword(
+      user?.passwordHash ?? DUMMY_HASH,
+      password
+    );
+    if (!user || !passwordMatches) {
+      return NextResponse.json({ error: GENERIC_LOGIN_ERROR }, { status: 401 });
+    }
 
     const cookieStore = await cookies();
     cookieStore.set(
@@ -148,29 +200,21 @@ export async function POST(request: NextRequest) {
       CUSTOMER_SESSION_COOKIE_OPTIONS
     );
 
-    return NextResponse.json({ ok: true, email: user.email }, { status: 201 });
+    return NextResponse.json({ ok: true, email: user.email });
+  } catch (error) {
+    // Carrera entre el chequeo de duplicado y el insert (unique de Postgres).
+    if (error instanceof DuplicateEmailError) {
+      return NextResponse.json(
+        { error: "Ya existe una cuenta con ese email" },
+        { status: 409 }
+      );
+    }
+    console.error("[auth/customer] POST falló:", error);
+    return NextResponse.json(
+      { error: "No se pudo completar la operación. Intentá de nuevo." },
+      { status: 500 }
+    );
   }
-
-  // intent === "login"
-  const user = getUserByEmail(normalizedEmail);
-  // Timing consistente: si el email no existe se verifica contra el DUMMY_HASH
-  // (mismo costo scrypt) — la respuesta es SIEMPRE el mismo 401 genérico.
-  const passwordMatches = await verifyPassword(
-    user?.passwordHash ?? DUMMY_HASH,
-    password
-  );
-  if (!user || !passwordMatches) {
-    return NextResponse.json({ error: GENERIC_LOGIN_ERROR }, { status: 401 });
-  }
-
-  const cookieStore = await cookies();
-  cookieStore.set(
-    CUSTOMER_SESSION_COOKIE,
-    createSessionToken(user.email, "customer"),
-    CUSTOMER_SESSION_COOKIE_OPTIONS
-  );
-
-  return NextResponse.json({ ok: true, email: user.email });
 }
 
 /**
@@ -197,6 +241,10 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -215,13 +263,21 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  const user = await updateUserName(session.email, name);
-  if (!user) {
+  try {
+    const user = await updateUserName(session.email, name);
+    if (!user) {
+      return NextResponse.json(
+        { error: "Cuenta no encontrada" },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({ ok: true, email: user.email, name: user.name });
+  } catch (error) {
+    console.error("[auth/customer] PATCH falló:", error);
     return NextResponse.json(
-      { error: "Cuenta no encontrada" },
-      { status: 404 }
+      { error: "No se pudo guardar el nombre. Intentá de nuevo." },
+      { status: 500 }
     );
   }
-
-  return NextResponse.json({ ok: true, email: user.email, name: user.name });
 }

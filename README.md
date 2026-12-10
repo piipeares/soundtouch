@@ -26,20 +26,31 @@ Copiá `.env.example` a `.env.local` y completá:
 
 | Variable | Descripción |
 |---|---|
-| `NEXT_PUBLIC_WHATSAPP_NUMBER` | Teléfono WhatsApp (formato internacional sin `+`, ej. `5491131736468`) |
-| `NEXT_PUBLIC_EMAIL` | Email de contacto |
+| `NEXT_PUBLIC_BUSINESS_NAME` | Nombre del negocio (navbar, metadata, JSON-LD) |
+| `NEXT_PUBLIC_BUSINESS_WHATSAPP` | Teléfono WhatsApp (formato internacional sin `+`, ej. `5491131736468`) |
+| `NEXT_PUBLIC_BUSINESS_EMAIL` | Email de contacto |
+| `NEXT_PUBLIC_BUSINESS_CITY` | Ciudad del negocio |
 | `NEXT_PUBLIC_SITE_URL` | URL pública del sitio (SEO: sitemap, canonical, OG) |
 | `NEXT_PUBLIC_EXCHANGE_RATE` | Tasa ARS/USD para el toggle de moneda |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Credenciales del panel admin (`/admin`) |
-| `SESSION_SECRET` | Secreto para firmar la cookie de sesión HMAC-SHA256 |
+| `SESSION_SECRET` | Secreto para firmar las cookies de sesión HMAC-SHA256 |
+| `SUPABASE_URL` | URL del proyecto Supabase (usuarios + favoritos) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Service role key de Supabase — **secreta, server-only** |
 
 Generar secreto: `node -e "console.log(crypto.randomBytes(32).toString('base64url'))"`
 
+### Deploy en Vercel
+
+1. Crear un proyecto en Supabase y ejecutar `supabase/schema.sql` en el SQL Editor (una sola vez).
+2. En Vercel → Settings → Environment Variables configurar: `SESSION_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` y las `NEXT_PUBLIC_*`.
+3. Redeploy. Sin `SESSION_SECRET` el login responde 503; sin Supabase, usuarios y favoritos responden 503 con el detalle de la variable faltante.
+
 ## Datos y persistencia
 
-- **Seed**: `src/lib/seed.ts` — 15 instrumentos reales + 40 conceptuales (ficticios) con `fineType`/`traits` explícitos.
-- **Store**: `src/lib/store/instruments.ts` — lee/escribe `data/instruments.json` (gitignored, auto-seed/reseed la primera vez). API REST en `/api/instruments`.
-- **Límite conocido**: el store JSON es single-process. No apto para serverless multi-instancia (Vercel) sin migrar a una BD (Supabase/Postgres es el siguiente paso). La home usa ISR (revalidate 60 s) + `revalidatePath("/")` tras writes.
+- **Catálogo**: `src/lib/seed.ts` — 15 instrumentos reales + 40 conceptuales (ficticios) con `fineType`/`traits` explícitos. Store en `data/instruments.json` (gitignored, auto-seed/reseed). En Vercel el filesystem es read-only: la lectura cae al seed en memoria y las **escrituras del admin no persisten** (pendiente migrar el catálogo a la DB).
+- **Usuarios y favoritos**: Supabase (Postgres). `supabase/schema.sql` crea `public.users` y `public.favorites` con RLS habilitado. Stores: `src/lib/store/users.ts` y `src/lib/store/favorites.ts`. Funciona multi-instancia; reemplaza los viejos JSON locales que fallaban con `EROFS` en serverless.
+- **Sesiones**: cookies HMAC-SHA256 firmadas con `SESSION_SECRET` (`src/lib/auth.ts`). No requieren DB; la DB solo guarda cuentas y favoritos.
+- **Límite del catálogo**: el store JSON es single-process. La home usa ISR (revalidate 60 s) + `revalidatePath("/")` tras writes.
 
 ## SoundMatch
 
@@ -63,7 +74,7 @@ src/
 ├── components/               # layout/, product/, home/, admin/, ui/
 ├── context/CurrencyContext.tsx  # Toggle USD/ARS (persistido en localStorage)
 ├── config/business.ts        # Fuente única de contacto del negocio (env-backable)
-├── lib/                      # seed, catalog (helpers puros), store (JSON), utils
+├── lib/                      # seed, catalog (helpers puros), store (Supabase + JSON), utils
 └── types/index.ts            # Instrument, categorías, condiciones, labels
 ```
 
@@ -74,4 +85,4 @@ src/
 
 ## Admin
 
-`/admin` (login con `ADMIN_EMAIL`/`ADMIN_PASSWORD` de `.env.local`). CRUD completo: crear (POST), editar (PUT, no duplica), borrar (DELETE, con confirmación). Los cambios persisten en `data/instruments.json` y el catálogo público los refleja.
+`/admin` (login con `ADMIN_EMAIL`/`ADMIN_PASSWORD` de `.env.local`). CRUD completo: crear (POST), editar (PUT, no duplica), borrar (DELETE, con confirmación). Los cambios persisten en `data/instruments.json` y el catálogo público los refleja **en local**. En Vercel el filesystem es read-only: el catálogo se sirve desde el seed y las ediciones del admin no persisten (pendiente migrar el catálogo a Supabase).

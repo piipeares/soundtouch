@@ -3,20 +3,38 @@ import { revalidatePath } from "next/cache";
 import { getCustomerSession } from "@/lib/auth";
 import { getFavorites, toggleFavorite } from "@/lib/store/favorites";
 import { readInstruments } from "@/lib/store/instruments";
+import {
+  DATABASE_CONFIG_ERROR,
+  isDatabaseConfigured,
+} from "@/lib/store/db";
 
 export async function GET() {
   const session = await getCustomerSession();
   if (!session || session.role !== "customer") {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
   }
-  const favorites = getFavorites(session.email);
-  return NextResponse.json({ favorites });
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
+  }
+  try {
+    const favorites = await getFavorites(session.email);
+    return NextResponse.json({ favorites });
+  } catch (error) {
+    console.error("[favorites] GET falló:", error);
+    return NextResponse.json(
+      { error: "No se pudieron leer los favoritos" },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
   const session = await getCustomerSession();
   if (!session || session.role !== "customer") {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
+  }
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
   }
 
   let body: unknown;
@@ -44,13 +62,21 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const favorites = await toggleFavorite(session.email, id);
-  revalidatePath("/favoritos");
-  revalidatePath("/");
+  try {
+    const favorites = await toggleFavorite(session.email, id);
+    revalidatePath("/favoritos");
+    revalidatePath("/");
 
-  const favorited = favorites.includes(id);
-  return NextResponse.json({
-    favorited,
-    favorites,
-  });
+    const favorited = favorites.includes(id);
+    return NextResponse.json({
+      favorited,
+      favorites,
+    });
+  } catch (error) {
+    console.error("[favorites] POST falló:", error);
+    return NextResponse.json(
+      { error: "No se pudo guardar el favorito" },
+      { status: 500 }
+    );
+  }
 }
