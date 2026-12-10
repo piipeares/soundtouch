@@ -140,15 +140,20 @@ export async function createInstrument(
   const nextOrder =
     ((lastRow as { sort_order?: number } | null)?.sort_order ?? 0) + 1;
 
+  // Si nace destacado, queda con la marca de tiempo más reciente (arriba de todo).
+  const toInsert = instrument.featured
+    ? { ...instrument, featuredAt: Date.now() }
+    : instrument;
+
   const { error } = await db.from(TABLE).insert({
     id: instrument.id,
-    data: instrument,
+    data: toInsert,
     sort_order: nextOrder,
   });
 
   if (error) throw new Error(error.message);
   revalidateCatalog();
-  return instrument;
+  return toInsert;
 }
 
 /**
@@ -185,6 +190,11 @@ export async function updateInstrument(
   // el payload, hay que quitarlos del registro (no conservar el valor viejo).
   if (!("offerPrice" in instrument)) delete merged.offerPrice;
   if (!("discountPercentage" in instrument)) delete merged.discountPercentage;
+
+  // Cada guardado como destacado refresca su marca: el último destacado en
+  // guardarse queda arriba de todo en la home. Sin destacado, se limpia.
+  if (merged.featured) merged.featuredAt = Date.now();
+  else delete merged.featuredAt;
 
   const { data, error } = await db
     .from(TABLE)

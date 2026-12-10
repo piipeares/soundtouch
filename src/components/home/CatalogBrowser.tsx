@@ -59,13 +59,17 @@ export default function CatalogBrowser({ instruments }: CatalogBrowserProps) {
     (inst) => inst.offerPrice && inst.discountPercentage
   );
 
-  // Destacados primero (orden estable dentro de cada grupo): sin esto el
-  // checkbox del admin no tenía ningún efecto en la home.
+  // Destacados primero; entre ellos, el destacado más reciente arriba de
+  // todo (featuredAt). El resto conserva el orden de la DB (sort estable).
   const displayInstruments = [
     ...(activeTab === "ofertas" ? onSale : categoryFiltered),
-  ].sort(
-    (a, b) => Number(b.featured ?? false) - Number(a.featured ?? false)
-  );
+  ].sort((a, b) => {
+    const fa = a.featured ? 1 : 0;
+    const fb = b.featured ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    if (fa === 1) return (b.featuredAt ?? 0) - (a.featuredAt ?? 0);
+    return 0;
+  });
 
   // Paginación: 8 de entrada y todos en un click, reiniciada al cambiar de filtro.
   const filterKey = `${activeTab}|${selectedCategory}|${searchQuery}`;

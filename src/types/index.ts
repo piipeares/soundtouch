@@ -39,6 +39,8 @@ export interface Instrument {
   model?: string;
   specs?: string[];
   featured?: boolean;
+  /** Timestamp (ms) de cuándo se marcó destacado por última vez; define el orden entre destacados (más reciente primero). */
+  featuredAt?: number;
   condition: Condition;
   offerPrice?: number;
   discountPercentage?: number;
