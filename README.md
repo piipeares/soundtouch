@@ -43,14 +43,24 @@ Generar secreto: `node -e "console.log(crypto.randomBytes(32).toString('base64ur
 
 1. Crear un proyecto en Supabase y ejecutar `supabase/schema.sql` en el SQL Editor (una sola vez).
 2. En Vercel → Settings → Environment Variables configurar: `SESSION_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` y las `NEXT_PUBLIC_*`.
-3. Redeploy. Sin `SESSION_SECRET` el login responde 503; sin Supabase, usuarios y favoritos responden 503 con el detalle de la variable faltante.
+3. Opcionales (integración activa solo si están): `RESEND_API_KEY`, `EMAIL_FROM`, `ADMIN_NOTIFICATION_EMAIL` (emails) y `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET`, `MP_DEPOSIT_PERCENT` (Reserva Flex).
+4. Redeploy. Sin `SESSION_SECRET` el login responde 503; sin Supabase, usuarios/favoritos/catálogo responden 503 o caen al seed (lecturas); sin Mercado Pago, el botón de reserva no se muestra.
 
 ## Datos y persistencia
 
-- **Catálogo**: `src/lib/seed.ts` — 15 instrumentos reales + 40 conceptuales (ficticios) con `fineType`/`traits` explícitos. Store en `data/instruments.json` (gitignored, auto-seed/reseed). En Vercel el filesystem es read-only: la lectura cae al seed en memoria y las **escrituras del admin no persisten** (pendiente migrar el catálogo a la DB).
+- **Catálogo**: Supabase (`public.instruments`, payload `jsonb` en `data` + `sort_order`). Store: `src/lib/store/instruments.ts`; auto-siembra desde `src/lib/seed.ts` si la tabla está vacía. Las altas/ediciones/bajas del admin **persisten** en Vercel y la home/detalle las reflejan (`revalidatePath`).
 - **Usuarios y favoritos**: Supabase (Postgres). `supabase/schema.sql` crea `public.users` y `public.favorites` con RLS habilitado. Stores: `src/lib/store/users.ts` y `src/lib/store/favorites.ts`. Funciona multi-instancia; reemplaza los viejos JSON locales que fallaban con `EROFS` en serverless.
-- **Sesiones**: cookies HMAC-SHA256 firmadas con `SESSION_SECRET` (`src/lib/auth.ts`). No requieren DB; la DB solo guarda cuentas y favoritos.
-- **Límite del catálogo**: el store JSON es single-process. La home usa ISR (revalidate 60 s) + `revalidatePath("/")` tras writes.
+- **Leads / consultas**: `public.leads`. Se registran antes de derivar a WhatsApp (formulario global, ver más abajo). Store: `src/lib/store/leads.ts`; lectura solo admin.
+- **Reservas / señas**: `public.reservations`. Estado `pending → approved | rejected | expired | cancelled`, correlación por `mp_preference_id` / `external_reference`. Store: `src/lib/store/reservations.ts`.
+- **Sesiones**: cookies HMAC-SHA256 firmadas con `SESSION_SECRET` (`src/lib/auth.ts`). No requieren DB; la DB solo guarda cuentas, favoritos, leads y reservas.
+
+## Leads y Reserva Flex
+
+- **Captura de leads**: `src/components/leads/LeadCaptureGate.tsx` intercepta los clicks en links `wa.me` a nivel documento y muestra un formulario (nombre + email o teléfono). Al enviar, `POST /api/leads` guarda el lead y recién ahí abre WhatsApp. Incluye honeypot y rate limit en memoria. El instrumento se detecta por `data-lead-instrument-*` o del mensaje precargado.
+- **Reserva Flex**: si `MP_ACCESS_TOKEN` está configurado, la ficha muestra "Reservar con seña (N%)". `POST /api/checkout` (sesión customer) calcula la seña (`precio USD × % × NEXT_PUBLIC_EXCHANGE_RATE`), crea la reserva `pending` y una preferencia de Checkout Pro, y redirige a Mercado Pago.
+- **Webhook**: `POST /api/webhooks/mercadopago` valida la firma (si hay `MP_WEBHOOK_SECRET`), re-consulta el pago real a la API y actualiza el estado de la reserva (idempotente).
+- **Perfil**: `/favoritos` lista las reservas del cliente con su estado.
+- **Emails**: `src/lib/notifications.ts` (Resend). Avisa al admin y al cliente en consultas, registros y cambios de reserva. Sin `RESEND_API_KEY` + `EMAIL_FROM` es un no-op silencioso.
 
 ## SoundMatch
 
@@ -85,4 +95,4 @@ src/
 
 ## Admin
 
-`/admin` (login con `ADMIN_EMAIL`/`ADMIN_PASSWORD` de `.env.local`). CRUD completo: crear (POST), editar (PUT, no duplica), borrar (DELETE, con confirmación). Los cambios persisten en `data/instruments.json` y el catálogo público los refleja **en local**. En Vercel el filesystem es read-only: el catálogo se sirve desde el seed y las ediciones del admin no persisten (pendiente migrar el catálogo a Supabase).
+`/admin` (login con `ADMIN_EMAIL`/`ADMIN_PASSWORD` de `.env.local`) con cuatro tabs: **Instrumentos** (crear/editar/borrar, persistido en Supabase), **Clientes** (cuentas registradas), **Consultas** (leads con estado nuevo/contactado/cerrado) y **Reservas** (señas con estado de pago).
