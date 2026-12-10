@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   getInstrumentById,
-  mutateInstruments,
+  updateInstrument,
+  deleteInstrument,
 } from "@/lib/store/instruments";
+import { DATABASE_CONFIG_ERROR, isDatabaseConfigured } from "@/lib/store/db";
 import { validateInstrument } from "@/lib/catalog";
 import { requireSession } from "@/lib/auth";
 
@@ -15,7 +17,7 @@ export async function GET(
 ) {
   const { id } = await params;
   try {
-    const instrument = getInstrumentById(id);
+    const instrument = await getInstrumentById(id);
     if (!instrument) {
       return NextResponse.json(
         { error: "Instrumento no encontrado" },
@@ -34,7 +36,7 @@ export async function GET(
 /**
  * PUT /api/instruments/[id] — edita un instrumento existente (NUNCA crea
  * duplicados: si el id no existe → 404). Valida el payload → 400 si no
- * cumple; persiste (mutex) y revalida "/" + "/producto/[id]".
+ * cumple; persiste en Supabase y revalida "/" + "/producto/[id]".
  */
 export async function PUT(
   request: NextRequest,
@@ -45,6 +47,10 @@ export async function PUT(
   // Mutación: requiere sesión admin válida (401 sin cookie).
   const unauthorized = await requireSession();
   if (unauthorized) return unauthorized;
+
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
+  }
 
   let body: unknown;
   try {
@@ -65,19 +71,17 @@ export async function PUT(
   }
 
   try {
-    const existing = getInstrumentById(id);
-    if (!existing) {
+    const instrument = { ...result.instrument, id };
+    const saved = await updateInstrument(id, instrument);
+    if (!saved) {
       return NextResponse.json(
         { error: "Instrumento no encontrado" },
         { status: 404 }
       );
     }
-    const instrument = { ...result.instrument, id };
-    await mutateInstruments((list) =>
-      list.map((item) => (item.id === id ? instrument : item))
-    );
-    return NextResponse.json(instrument);
-  } catch {
+    return NextResponse.json(saved);
+  } catch (error) {
+    console.error("[instruments] PUT falló:", error);
     return NextResponse.json(
       { error: "Error al actualizar el instrumento" },
       { status: 500 }
@@ -87,7 +91,7 @@ export async function PUT(
 
 /**
  * DELETE /api/instruments/[id] — elimina un instrumento; 404 si no existe.
- * Persiste (mutex) y revalida "/" + "/producto/[id]".
+ * Persiste en Supabase y revalida "/" + "/producto/[id]".
  */
 export async function DELETE(
   _request: NextRequest,
@@ -99,17 +103,21 @@ export async function DELETE(
   const unauthorized = await requireSession();
   if (unauthorized) return unauthorized;
 
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json({ error: DATABASE_CONFIG_ERROR }, { status: 503 });
+  }
+
   try {
-    const existing = getInstrumentById(id);
-    if (!existing) {
+    const deleted = await deleteInstrument(id);
+    if (!deleted) {
       return NextResponse.json(
         { error: "Instrumento no encontrado" },
         { status: 404 }
       );
     }
-    await mutateInstruments((list) => list.filter((item) => item.id !== id));
     return NextResponse.json({ success: true, id });
-  } catch {
+  } catch (error) {
+    console.error("[instruments] DELETE falló:", error);
     return NextResponse.json(
       { error: "Error al eliminar el instrumento" },
       { status: 500 }

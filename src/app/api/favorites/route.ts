@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { getCustomerSession } from "@/lib/auth";
 import { getFavorites, toggleFavorite } from "@/lib/store/favorites";
-import { readInstruments } from "@/lib/store/instruments";
+import { getInstrumentById } from "@/lib/store/instruments";
 import {
   DATABASE_CONFIG_ERROR,
   isDatabaseConfigured,
@@ -54,8 +54,8 @@ export async function POST(req: NextRequest) {
   }
 
   const id = instrumentId.trim();
-  const exists = readInstruments().some((i) => i.id === id);
-  if (!exists) {
+  const instrument = await getInstrumentById(id);
+  if (!instrument) {
     return NextResponse.json(
       { error: "Instrumento no encontrado" },
       { status: 404 }

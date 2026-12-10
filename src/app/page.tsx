@@ -29,8 +29,8 @@ export const revalidate = 60;
  * sembrado desde el seed), NO del seed estático — así las altas/ediciones del
  * admin aparecen en el catálogo público.
  */
-export default function Home() {
-  const instruments = readInstruments();
+export default async function Home() {
+  const instruments = await readInstruments();
   return (
     <div className="bg-background min-h-screen">
       <JsonLd

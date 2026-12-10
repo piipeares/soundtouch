@@ -1,105 +1,33 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { Instrument } from "@/types";
 import { instruments as seedInstruments } from "@/lib/seed";
-import { findInstrumentById } from "@/lib/catalog";
+import { getDb } from "@/lib/store/db";
 
-// Store del catálogo sobre un archivo JSON local: data/instruments.json.
+// Store del catálogo sobre Supabase (tabla public.instruments).
 //
-// - Seed automático: si el archivo no existe (primera corrida) o está corrupto
-//   (JSON inválido / shape incorrecto), se regenera desde src/lib/seed.ts
-//   (reseed controlado; GET nunca crashea por datos faltantes).
-// - Escrituras serializadas con un mutex en memoria (promise chain) para
-//   evitar write races entre requests concurrentes en el mismo proceso.
+// - Seed automático: al leer, si la tabla está vacía se siembra desde
+//   src/lib/seed.ts con upsert idempotente (ignoreDuplicates), así dos
+//   procesos concurrentes no duplican filas ni pisan ediciones del admin.
+// - `data` guarda el Instrument completo como jsonb; `sort_order` preserva el
+//   orden curado (seed) y el de las altas nuevas (max + 1).
+// - Fallback: si Supabase no está configurado o falla la lectura, se devuelve
+//   el seed en memoria para que home/fichas/sitemap sigan renderizando (el
+//   build no depende de la DB). Las mutaciones, en cambio, siempre fallan
+//   ruidosamente: nunca simulamos una escritura que no persistió.
 // - Tras cada escritura exitosa se revalida "/" y "/producto/[id]" para que
 //   home y detalle reflejen los cambios (revalidatePath).
-//
-// LÍMITE (ver README): store de archivo local = single-process. Sirve para
-// dev y un VPS de instancia única; en serverless multi-instancia el filesystem
-// no es compartido y se necesitaría una DB real.
 
-const DATA_DIR = path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "instruments.json");
+const TABLE = "instruments";
 
-// ---------------------------------------------------------------------------
-// Mutex: encadena promesas para serializar las escrituras.
-// ---------------------------------------------------------------------------
-let writeChain: Promise<unknown> = Promise.resolve();
-
-function withWriteLock<T>(action: () => T): Promise<T> {
-  const run = writeChain.then(action);
-  // Si falla, la cadena sigue viva para los próximos requests.
-  writeChain = run.catch(() => undefined);
-  return run;
-}
-
-// ---------------------------------------------------------------------------
-// Lectura / escritura crudas (sin lock: el lock lo ponen los métodos públicos
-// que escriben; las lecturas puras no necesitan serialización).
-// ---------------------------------------------------------------------------
-function isInstrumentArray(value: unknown): value is Instrument[] {
+/** Shape mínimo para descartar filas con jsonb corrupto. */
+function isInstrument(value: unknown): value is Instrument {
   return (
-    Array.isArray(value) &&
-    value.every(
-      (item) =>
-        item !== null &&
-        typeof item === "object" &&
-        typeof (item as Instrument).id === "string" &&
-        typeof (item as Instrument).name === "string" &&
-        typeof (item as Instrument).price === "number"
-    )
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as Instrument).id === "string" &&
+    typeof (value as Instrument).name === "string" &&
+    typeof (value as Instrument).price === "number"
   );
-}
-
-/**
- * Siembra (o re-siembra) el archivo con los datos de seed.ts.
- *
- * En Vercel/serverless el filesystem es de solo lectura: si no se puede
- * persistir, devolvemos el seed en memoria para que las páginas y fichas
- * sigan renderizando. El store persistente sigue siendo single-process.
- */
-function seedStore(): Instrument[] {
-  try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(DATA_FILE, JSON.stringify(seedInstruments, null, 2), "utf8");
-  } catch (error) {
-    console.warn(
-      "[store] no se pudo persistir el seed (filesystem read-only); usando seed en memoria:",
-      error
-    );
-  }
-  return [...seedInstruments];
-}
-
-function readRaw(): Instrument[] {
-  try {
-    const raw = readFileSync(DATA_FILE, "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (isInstrumentArray(parsed)) return parsed;
-    // Archivo presente pero con shape inválido → reseed controlado.
-    console.warn(
-      "[store] data/instruments.json con formato inesperado; reseed desde seed.ts"
-    );
-    return seedStore();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") {
-      // Primera corrida: el archivo todavía no existe.
-      return seedStore();
-    }
-    // JSON corrupto u otro error de lectura → reseed controlado.
-    console.warn(
-      "[store] no se pudo leer data/instruments.json; reseed desde seed.ts:",
-      error
-    );
-    return seedStore();
-  }
-}
-
-function writeRaw(list: Instrument[]): void {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(DATA_FILE, JSON.stringify(list, null, 2), "utf8");
 }
 
 function revalidateCatalog(): void {
@@ -107,44 +35,182 @@ function revalidateCatalog(): void {
   revalidatePath("/producto/[id]", "page");
 }
 
+/**
+ * Siembra la tabla con el catálogo curado. Idempotente: las filas existentes
+ * se respetan (ignoreDuplicates), así nunca pisa ediciones hechas en el admin.
+ */
+async function seedStore(): Promise<Instrument[]> {
+  const db = getDb();
+  const rows = seedInstruments.map((instrument, index) => ({
+    id: instrument.id,
+    data: instrument,
+    sort_order: index,
+  }));
+
+  if (rows.length === 0) return [];
+
+  const { error } = await db
+    .from(TABLE)
+    .upsert(rows, { onConflict: "id", ignoreDuplicates: true });
+
+  if (error) throw new Error(error.message);
+  return [...seedInstruments];
+}
+
 // ---------------------------------------------------------------------------
 // API pública
 // ---------------------------------------------------------------------------
 
-/** Lista completa del catálogo (auto-siembra si falta/corrompe el archivo). */
-export function readInstruments(): Instrument[] {
-  return readRaw();
+/**
+ * Lista completa del catálogo, ordenada por `sort_order` y `created_at`.
+ * Si la tabla está vacía la siembra; si la DB no está disponible devuelve el
+ * seed en memoria (lectura resiliente).
+ */
+export async function readInstruments(): Promise<Instrument[]> {
+  try {
+    const db = getDb();
+    const { data, error } = await db
+      .from(TABLE)
+      .select("data")
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true });
+
+    if (error) throw new Error(error.message);
+    if (!data || data.length === 0) return await seedStore();
+
+    const instruments = data
+      .map((row) => (row as { data: unknown }).data)
+      .filter(isInstrument);
+
+    // Filas presentes pero todas corruptas: es preferible el seed en memoria
+    // a una home vacía (y queda el warning para diagnosticar).
+    if (instruments.length === 0) {
+      console.warn(
+        "[store] todas las filas de instruments tienen jsonb inválido; usando seed en memoria"
+      );
+      return [...seedInstruments];
+    }
+
+    return instruments;
+  } catch (error) {
+    console.warn(
+      "[store] catálogo no disponible en Supabase; usando seed en memoria:",
+      error
+    );
+    return [...seedInstruments];
+  }
 }
 
 /**
- * Sobrescribe el catálogo completo. Escritura serializada (mutex) y
- * revalidación de "/" + "/producto/[id]" tras persistir.
+ * Busca un instrumento por id. Usa `readInstruments` para garantizar la
+ * siembra y el mismo fallback que la lectura pública.
  */
-export function writeInstruments(list: Instrument[]): Promise<Instrument[]> {
-  return withWriteLock(() => {
-    writeRaw(list);
-    revalidateCatalog();
-    return list;
+export async function getInstrumentById(
+  id: string
+): Promise<Instrument | undefined> {
+  const list = await readInstruments();
+  return list.find((instrument) => instrument.id === id);
+}
+
+/** Crea un instrumento al final del orden (max sort_order + 1). */
+export async function createInstrument(
+  instrument: Instrument
+): Promise<Instrument> {
+  const db = getDb();
+
+  // Si la tabla está vacía, sembramos ANTES de calcular el orden: evita que
+  // una alta sobre catálogo vacío use sort_order 1 (colisión con el seed) y
+  // que el catálogo quede sin sembrar por no haber pasado por una lectura.
+  const { count, error: countError } = await db
+    .from(TABLE)
+    .select("id", { count: "exact", head: true });
+
+  if (countError) throw new Error(countError.message);
+  if ((count ?? 0) === 0) await seedStore();
+
+  const { data: lastRow, error: orderError } = await db
+    .from(TABLE)
+    .select("sort_order")
+    .order("sort_order", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (orderError) throw new Error(orderError.message);
+
+  const nextOrder =
+    ((lastRow as { sort_order?: number } | null)?.sort_order ?? 0) + 1;
+
+  const { error } = await db.from(TABLE).insert({
+    id: instrument.id,
+    data: instrument,
+    sort_order: nextOrder,
   });
+
+  if (error) throw new Error(error.message);
+  revalidateCatalog();
+  return instrument;
 }
 
 /**
- * Lectura + mutación + escritura atómica bajo el mutex: el read-modify-write
- * completo queda serializado, así dos mutations concurrentes no se pisan.
- * Devuelve la lista resultante.
+ * Reemplaza los campos editables de un instrumento existente, preservando los
+ * que no están en el formulario del admin (`specs`, `audio`, `fineType`,
+ * `traits`). Sin este merge, cada edición borraba el audio y degradaba
+ * SoundMatch.
+ *
+ * Devuelve null si el id no existe (404 en la API), sin crear duplicados.
  */
-export function mutateInstruments(
-  mutator: (list: Instrument[]) => Instrument[]
-): Promise<Instrument[]> {
-  return withWriteLock(() => {
-    const next = mutator(readRaw());
-    writeRaw(next);
-    revalidateCatalog();
-    return next;
-  });
+export async function updateInstrument(
+  id: string,
+  instrument: Instrument
+): Promise<Instrument | null> {
+  const db = getDb();
+
+  const { data: existingRow, error: readError } = await db
+    .from(TABLE)
+    .select("data")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (readError) throw new Error(readError.message);
+  if (!existingRow) return null;
+
+  const existing = (existingRow as { data: unknown }).data;
+  const merged: Instrument = {
+    ...(isInstrument(existing) ? existing : ({} as Instrument)),
+    ...instrument,
+    id,
+  };
+
+  // Campos opcionales que el admin puede borrar desde el form: si no vienen en
+  // el payload, hay que quitarlos del registro (no conservar el valor viejo).
+  if (!("offerPrice" in instrument)) delete merged.offerPrice;
+  if (!("discountPercentage" in instrument)) delete merged.discountPercentage;
+
+  const { data, error } = await db
+    .from(TABLE)
+    .update({ data: merged, updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .select("id");
+
+  if (error) throw new Error(error.message);
+  if (!data || data.length === 0) return null;
+
+  revalidateCatalog();
+  return merged;
 }
 
-/** Busca un instrumento por id (lee del store). */
-export function getInstrumentById(id: string): Instrument | undefined {
-  return findInstrumentById(readRaw(), id);
+/** Elimina un instrumento. Devuelve false si el id no existía. */
+export async function deleteInstrument(id: string): Promise<boolean> {
+  const db = getDb();
+  const { data, error } = await db
+    .from(TABLE)
+    .delete()
+    .eq("id", id)
+    .select("id");
+
+  if (error) throw new Error(error.message);
+  if (!data || data.length === 0) return false;
+
+  revalidateCatalog();
+  return true;
 }

@@ -7,8 +7,10 @@ import { readInstruments } from "@/lib/store/instruments";
  * siteUrl de business config (con default localhost hasta que el owner dé el
  * dominio real).
  */
-export default function sitemap(): MetadataRoute.Sitemap {
-  const instruments = readInstruments();
+export const revalidate = 60;
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const instruments = await readInstruments();
   const base = business.siteUrl.replace(/\/$/, "");
 
   const productUrls: MetadataRoute.Sitemap = instruments.map((instrument) => ({

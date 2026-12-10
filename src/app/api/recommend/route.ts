@@ -32,12 +32,12 @@ const ALL_SONGS: SongProfile[] = [
   ...expandGeneratedSongs(generatedSongsRaw as unknown as GeneratedSong[]),
 ];
 
-function catalog(): Instrument[] {
+async function catalog(): Promise<Instrument[]> {
   try {
-    const stored = readInstruments();
+    const stored = await readInstruments();
     if (stored.length > 0) return stored;
   } catch {
-    // Serverless read-only / archivo ausente: usar el seed en memoria.
+    // Serverless read-only / DB no disponible: usar el seed en memoria.
   }
   return seedInstruments;
 }
@@ -84,5 +84,5 @@ export async function POST(request: Request) {
     );
   }
 
-  return json(recommendInstruments(query, catalog(), ALL_SONGS));
+  return json(recommendInstruments(query, await catalog(), ALL_SONGS));
 }
