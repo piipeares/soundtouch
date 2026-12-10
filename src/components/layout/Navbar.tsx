@@ -125,7 +125,7 @@ export default function Navbar() {
           {/* Favorites (solo con sesión) */}
           {authenticated && (
             <Link
-              href="/favoritos"
+              href="/favoritos#favoritos"
               className="relative inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-sm font-medium text-zinc-300 transition-colors hover:border-brand-accent/50 hover:text-brand-accent"
               aria-label={`Favoritos (${favoritesCount})`}
             >
@@ -251,7 +251,7 @@ export default function Navbar() {
             {/* Favoritos mobile */}
             {authenticated && (
               <Link
-                href="/favoritos"
+                href="/favoritos#favoritos"
                 onClick={() => setIsMenuOpen(false)}
                 className="flex items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-zinc-300 hover:bg-white/5 hover:text-brand-accent"
               >

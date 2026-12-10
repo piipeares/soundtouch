@@ -104,7 +104,7 @@ export default function FavoriteButton({
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -4, scale: 0.9 }}
               transition={{ duration: 0.15 }}
-              className="absolute left-1/2 top-full mt-2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-green-500 px-2.5 py-1 text-xs font-bold text-brand-black shadow-lifted"
+              className="pointer-events-none absolute left-1/2 top-full mt-2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-green-500 px-2.5 py-1 text-xs font-bold text-brand-black shadow-lifted"
               role="status"
             >
               <Check size={12} aria-hidden="true" />

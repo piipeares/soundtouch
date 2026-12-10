@@ -257,7 +257,7 @@ export default function ProfileScreen({ instruments, reservations = [] }: Profil
       </section>
 
       {/* Guardados / Favoritos */}
-      <section>
+      <section id="favoritos" className="scroll-mt-24">
         <div className="mb-6 flex items-center gap-3">
           <Heart size={22} className="text-brand-accent" aria-hidden="true" />
           <h2 className="font-display text-2xl font-bold text-foreground">
