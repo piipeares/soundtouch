@@ -23,12 +23,15 @@ import {
 } from "@/lib/store/db";
 import { notifyNewUser } from "@/lib/notifications";
 
-// Cookie customer_session: httpOnly + sameSite strict + secure en prod,
-// 24h (SESSION_MAX_AGE) — mismo estándar que la admin_session del V2.
+// Cookie customer_session: httpOnly + sameSite lax + secure en prod, 24h
+// (SESSION_MAX_AGE). Lax (no Strict) porque Mercado Pago redirige de vuelta
+// al sitio con un GET cross-site: con Strict el navegador no mandaría la
+// cookie en ese primer request y /favoritos rebotaría a /login aunque el
+// cliente esté logueado. Lax sigue bloqueando cookies en POSTs cross-site.
 const CUSTOMER_SESSION_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
-  sameSite: "strict" as const,
+  sameSite: "lax" as const,
   maxAge: SESSION_MAX_AGE,
   path: "/",
 };
