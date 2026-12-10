@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import ProfileScreen from "@/components/profile/ProfileScreen";
 import { getCustomerSession } from "@/lib/auth";
 import { readInstruments } from "@/lib/store/instruments";
+import { listReservationsByEmail } from "@/lib/store/reservations";
 
 export const metadata: Metadata = {
   title: "Mi perfil",
@@ -22,7 +23,15 @@ export default async function FavoritosPage() {
     redirect("/login");
   }
 
-  const instruments = readInstruments();
+  const instruments = await readInstruments();
 
-  return <ProfileScreen instruments={instruments} />;
+  // Reservas/señas del cliente: si la tabla todavía no existe o la DB falla,
+  // el perfil sigue funcionando sin la sección (lista vacía).
+  const reservations = await listReservationsByEmail(session.email).catch(
+    () => []
+  );
+
+  return (
+    <ProfileScreen instruments={instruments} reservations={reservations} />
+  );
 }

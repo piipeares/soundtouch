@@ -4,8 +4,12 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { Instrument } from "@/types";
-import Dashboard from "@/components/admin/Dashboard";
+import Dashboard, { type AdminTab } from "@/components/admin/Dashboard";
 import InstrumentFormModal from "@/components/admin/InstrumentFormModal";
+import InstrumentGrid from "@/components/admin/InstrumentGrid";
+import ClientsPanel from "@/components/admin/ClientsPanel";
+import LeadsPanel from "@/components/admin/LeadsPanel";
+import ReservationsPanel from "@/components/admin/ReservationsPanel";
 
 /**
  * Panel admin (task 4.8 reescrito): orquestación de sesión + estado del CRUD
@@ -16,6 +20,7 @@ export default function AdminPage() {
   const router = useRouter();
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState<AdminTab>("instruments");
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -24,8 +29,12 @@ export default function AdminPage() {
   const loadInstruments = useCallback(async () => {
     try {
       const res = await fetch("/api/instruments");
+      if (!res.ok) {
+        console.error("No se pudo cargar el catálogo:", res.status);
+        return;
+      }
       const data = await res.json();
-      setInstruments(data);
+      if (Array.isArray(data)) setInstruments(data);
     } catch (loadError) {
       console.error("Error loading instruments:", loadError);
     }
@@ -148,13 +157,24 @@ export default function AdminPage() {
   return (
     <>
       <Dashboard
-        instruments={instruments}
+        activeTab={tab}
+        onTabChange={setTab}
+        instrumentCount={instruments.length}
         error={error}
         onNew={handleNew}
         onLogout={handleLogout}
-        onEdit={startEdit}
-        onDelete={handleDelete}
-      />
+      >
+        {tab === "instruments" && (
+          <InstrumentGrid
+            instruments={instruments}
+            onEdit={startEdit}
+            onDelete={handleDelete}
+          />
+        )}
+        {tab === "clients" && <ClientsPanel />}
+        {tab === "leads" && <LeadsPanel />}
+        {tab === "reservations" && <ReservationsPanel />}
+      </Dashboard>
 
       {showForm && (
         <InstrumentFormModal

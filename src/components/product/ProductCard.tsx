@@ -135,6 +135,8 @@ export default function ProductCard({ instrument, index }: ProductCardProps) {
             )}
             target="_blank"
             rel="noopener noreferrer"
+            data-lead-instrument-id={instrument.id}
+            data-lead-instrument-name={instrument.name}
             className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-accent px-4 py-2.5 text-sm font-semibold text-brand-black transition-colors hover:bg-brand-accent-bright"
           >
             <MessageCircle size={16} aria-hidden="true" />

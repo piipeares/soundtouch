@@ -3,7 +3,7 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Heart, History, LogOut, ArrowLeft, Pencil, Check, X } from "lucide-react";
+import { Heart, History, LogOut, ArrowLeft, Pencil, Check, X, CalendarCheck } from "lucide-react";
 import ProductCard from "@/components/product/ProductCard";
 import { useAccount } from "@/context/AccountContext";
 import { useCurrency } from "@/context/CurrencyContext";
@@ -13,10 +13,41 @@ import {
   subscribeRecentlyViewed,
 } from "@/lib/recentlyViewed";
 import { Instrument } from "@/types";
+import type { Reservation, ReservationStatus } from "@/lib/store/reservations";
 
 interface ProfileScreenProps {
   /** Instrumentos disponibles en el catálogo (pasados desde la server page). */
   instruments: Instrument[];
+  /** Reservas/señas del cliente (server page). */
+  reservations?: Reservation[];
+}
+
+const RESERVATION_LABELS: Record<ReservationStatus, string> = {
+  pending: "Pendiente de pago",
+  approved: "Seña confirmada",
+  rejected: "Pago rechazado",
+  expired: "Vencida",
+  cancelled: "Cancelada",
+};
+
+const RESERVATION_CLASSES: Record<ReservationStatus, string> = {
+  pending: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+  approved: "border-emerald-400/40 bg-emerald-400/10 text-emerald-300",
+  rejected: "border-red-400/40 bg-red-400/10 text-red-300",
+  expired: "border-zinc-500/40 bg-zinc-500/10 text-zinc-300",
+  cancelled: "border-zinc-500/40 bg-zinc-500/10 text-zinc-300",
+};
+
+function formatReservationAmount(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("es-AR", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount}`;
+  }
 }
 
 /**
@@ -28,7 +59,7 @@ interface ProfileScreenProps {
  * Server page hace el guard de sesión (redirect si no hay sesión); acá solo
  * presentación + estado client.
  */
-export default function ProfileScreen({ instruments }: ProfileScreenProps) {
+export default function ProfileScreen({ instruments, reservations = [] }: ProfileScreenProps) {
   const router = useRouter();
   const { email, name, favoriteIds, updateName, logout } = useAccount();
   const { currency, toggleCurrency } = useCurrency();
@@ -266,6 +297,43 @@ export default function ProfileScreen({ instruments }: ProfileScreenProps) {
           </div>
         )}
       </section>
+
+      {/* Reservas / señas */}
+      {reservations.length > 0 && (
+        <section className="mt-14">
+          <div className="mb-6 flex items-center gap-3">
+            <CalendarCheck size={22} className="text-brand-accent" aria-hidden="true" />
+            <h2 className="font-display text-2xl font-bold text-foreground">
+              Mis reservas
+            </h2>
+          </div>
+
+          <ul className="space-y-3">
+            {reservations.map((reservation) => (
+              <li
+                key={reservation.id}
+                className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.03] p-4"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-foreground">
+                    {reservation.instrumentName}
+                  </p>
+                  <p className="mt-0.5 text-sm text-zinc-400">
+                    Seña {formatReservationAmount(reservation.amount, reservation.currency)}
+                    {reservation.depositPercent !== null &&
+                      ` · ${reservation.depositPercent}% del valor`}
+                  </p>
+                </div>
+                <span
+                  className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-semibold ${RESERVATION_CLASSES[reservation.status]}`}
+                >
+                  {RESERVATION_LABELS[reservation.status]}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

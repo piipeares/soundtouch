@@ -3,10 +3,16 @@ import Link from "next/link";
 import { ArrowLeft, MessageCircle, Check } from "lucide-react";
 import { getInstrumentById } from "@/lib/store/instruments";
 import { generateWhatsAppLink } from "@/config/business";
+import {
+  isMercadoPagoConfigured,
+  readDepositPercent,
+} from "@/lib/mercadopago";
+import { formatPriceARS, formatPriceUSD } from "@/lib/utils";
 import InstrumentImage from "@/components/product/InstrumentImage";
 import InstrumentAudio from "@/components/product/InstrumentAudio";
 import Price from "@/components/product/Price";
 import FavoriteButton from "@/components/product/FavoriteButton";
+import ReserveButton from "@/components/product/ReserveButton";
 import TrackView from "@/components/product/TrackView";
 import JsonLd from "@/components/JsonLd";
 import { CATEGORY_LABELS, CONDITION_LABELS } from "@/types";
@@ -17,7 +23,7 @@ interface ProductPageProps {
  
 export async function generateMetadata({ params }: ProductPageProps) {
   const { id } = await params;
-  const instrument = getInstrumentById(id);
+  const instrument = await getInstrumentById(id);
  
   if (!instrument) {
     return { title: "Producto no encontrado | SoundTouch" };
@@ -38,7 +44,7 @@ export async function generateMetadata({ params }: ProductPageProps) {
  
 export default async function ProductPage({ params }: ProductPageProps) {
   const { id } = await params;
-  const instrument = getInstrumentById(id);
+  const instrument = await getInstrumentById(id);
  
   if (!instrument) {
     notFound();
@@ -47,6 +53,12 @@ export default async function ProductPage({ params }: ProductPageProps) {
   const whatsappLink = generateWhatsAppLink(
     `Hola! Estoy interesado en el instrumento: ${instrument.name}. ¿Me podrías dar más información?`
   );
+
+  // Reserva Flex: si Mercado Pago está configurado, mostramos la seña.
+  const depositEnabled = isMercadoPagoConfigured();
+  const depositPercent = readDepositPercent();
+  const priceUsd = instrument.offerPrice ?? instrument.price;
+  const depositUsdAmount = priceUsd * (depositPercent / 100);
  
   return (
     <article className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -133,11 +145,25 @@ export default async function ProductPage({ params }: ProductPageProps) {
               href={whatsappLink}
               target="_blank"
               rel="noopener noreferrer"
+              data-lead-instrument-id={instrument.id}
+              data-lead-instrument-name={instrument.name}
               className="inline-flex items-center justify-center gap-3 w-full sm:w-auto px-8 py-4 bg-brand-accent text-brand-black font-semibold rounded-full hover:bg-brand-accent-bright transition-colors text-lg"
             >
               <MessageCircle size={24} />
               Contactar
             </a>
+
+            {depositEnabled && (
+              <div className="mt-3">
+                <ReserveButton
+                  instrumentId={instrument.id}
+                  instrumentName={instrument.name}
+                  depositPercent={depositPercent}
+                  depositUsd={formatPriceUSD(depositUsdAmount)}
+                  depositArs={formatPriceARS(depositUsdAmount)}
+                />
+              </div>
+            )}
 
             {/* Favoritos (isla client; NO usa cookies() → ISR intacto, D5) */}
             <div className="mt-4">

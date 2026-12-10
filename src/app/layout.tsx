@@ -4,6 +4,7 @@ import "./globals.css";
 import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
 import HideOnAdmin from "@/components/layout/HideOnAdmin";
+import LeadCaptureGate from "@/components/leads/LeadCaptureGate";
 import { CurrencyProvider } from "@/context/CurrencyContext";
 import { AccountProvider } from "@/context/AccountContext";
 import { business } from "@/config/business";
@@ -62,6 +63,7 @@ export default function RootLayout({
             <HideOnAdmin>
               <Footer />
             </HideOnAdmin>
+            <LeadCaptureGate />
           </AccountProvider>
         </CurrencyProvider>
       </body>
