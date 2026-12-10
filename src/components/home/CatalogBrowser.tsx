@@ -13,10 +13,8 @@ interface CatalogBrowserProps {
   instruments: Instrument[];
 }
 
-/** Instrumentos visibles antes de tocar "Ver más". */
+/** Instrumentos visibles antes de tocar "Ver más" (un click muestra todos). */
 const INITIAL_COUNT = 8;
-/** Cuántos se suman en cada click. */
-const PAGE_SIZE = 14;
 
 /**
  * Estado de paginación atado a la combinación de filtros: si el usuario cambia
@@ -61,9 +59,15 @@ export default function CatalogBrowser({ instruments }: CatalogBrowserProps) {
     (inst) => inst.offerPrice && inst.discountPercentage
   );
 
-  const displayInstruments = activeTab === "ofertas" ? onSale : categoryFiltered;
+  // Destacados primero (orden estable dentro de cada grupo): sin esto el
+  // checkbox del admin no tenía ningún efecto en la home.
+  const displayInstruments = [
+    ...(activeTab === "ofertas" ? onSale : categoryFiltered),
+  ].sort(
+    (a, b) => Number(b.featured ?? false) - Number(a.featured ?? false)
+  );
 
-  // Paginación: 8 de entrada y 14 por click, reiniciada al cambiar de filtro.
+  // Paginación: 8 de entrada y todos en un click, reiniciada al cambiar de filtro.
   const filterKey = `${activeTab}|${selectedCategory}|${searchQuery}`;
   const [listState, setListState] = useState<ListState>({
     key: filterKey,
@@ -78,7 +82,10 @@ export default function CatalogBrowser({ instruments }: CatalogBrowserProps) {
   const hiddenCount = displayInstruments.length - visibleInstruments.length;
 
   const showMore = () => {
-    setListState((prev) => ({ key: prev.key, count: prev.count + PAGE_SIZE }));
+    setListState((prev) => ({
+      key: prev.key,
+      count: displayInstruments.length,
+    }));
   };
 
   // Solo categorías con ≥1 instrumento (spec product-catalog: las vacías no se listan)
@@ -179,7 +186,7 @@ export default function CatalogBrowser({ instruments }: CatalogBrowserProps) {
                 >
                   Ver más
                   <span className="text-zinc-500">
-                    (+{Math.min(PAGE_SIZE, hiddenCount)})
+                    (+{hiddenCount})
                   </span>
                 </button>
               )}
