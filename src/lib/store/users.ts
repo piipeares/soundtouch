@@ -131,6 +131,49 @@ export async function updateUserName(
   return data ? mapUser(data as UserRow) : undefined;
 }
 
+/**
+ * Usuario expuesto al panel admin: sin password_hash ni datos sensibles.
+ */
+export interface PublicUser {
+  id: string;
+  email: string;
+  name: string | null;
+  createdAt: number;
+}
+
+/**
+ * Lista los clientes registrados (más recientes primero), sin hashes.
+ * Solo para el panel admin: la ruta valida la sesión antes de llamarla.
+ */
+export async function listUsers(limit = 500): Promise<PublicUser[]> {
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 1000);
+  const { data, error } = await getDb()
+    .from("users")
+    .select("id,email,name,created_at")
+    .order("created_at", { ascending: false })
+    .limit(safeLimit);
+
+  if (error) {
+    logDbError("listUsers", error);
+    throw new Error("No se pudieron leer los clientes registrados");
+  }
+
+  return (data as Array<{
+    id: string;
+    email: string;
+    name: string | null;
+    created_at: string;
+  }>).map((row) => {
+    const createdAt = Date.parse(row.created_at);
+    return {
+      id: row.id,
+      email: row.email,
+      name: row.name,
+      createdAt: Number.isNaN(createdAt) ? Date.now() : createdAt,
+    };
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Demo user (design D3): `demo@soundtouch.local`.
 // La password demo NUNCA vive en source — llega por env (`.env.example`
