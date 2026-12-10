@@ -56,8 +56,6 @@ export default function LeadCaptureGate() {
   const [website, setWebsite] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  // Si ya abrimos WhatsApp, un reintento de guardado no debe abrir otra pestaña.
-  const [whatsappOpened, setWhatsappOpened] = useState(false);
 
   const close = useCallback(() => {
     setTarget(null);
@@ -107,7 +105,6 @@ export default function LeadCaptureGate() {
       setWebsite("");
       setError("");
       setSubmitting(false);
-      setWhatsappOpened(false);
       setTarget({ href: anchor.href, instrumentId, instrumentName, message: text });
     }
 
@@ -133,6 +130,33 @@ export default function LeadCaptureGate() {
     };
   }, [target, close]);
 
+  async function saveLead(
+    cleanName: string,
+    cleanEmail: string,
+    cleanPhone: string
+  ): Promise<boolean> {
+    try {
+      const res = await fetch("/api/leads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          message: message.trim(),
+          instrumentId: target?.instrumentId ?? "",
+          instrumentName: target?.instrumentName ?? "",
+          source: target?.instrumentId ? "producto" : "whatsapp",
+          website,
+        }),
+      });
+      return res.ok;
+    } catch (submitError) {
+      console.error("[lead-capture] no se pudo registrar la consulta:", submitError);
+      return false;
+    }
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!target || submitting) return;
@@ -150,58 +174,36 @@ export default function LeadCaptureGate() {
       return;
     }
 
-    // Abrimos WhatsApp en el mismo gesto del usuario: si esperamos al fetch,
-    // el navegador puede bloquear el popup. Si el navegador lo bloquea, no
-    // registramos nada y ofrecemos el link directo como fallback.
-    if (!whatsappOpened) {
-      const opened = window.open(target.href, "_blank", "noopener,noreferrer");
-      if (!opened) {
-        setError(
-          "Tu navegador bloqueó la ventana de WhatsApp. Usá el enlace de abajo para ir directo."
-        );
-        setSubmitting(false);
-        return;
-      }
-      setWhatsappOpened(true);
+    // Reservamos la pestaña en el gesto del usuario y guardamos el lead
+    // ANTES de navegar a WhatsApp. Así: si el guardado falla, el usuario
+    // nunca salió del modal y puede reintentar; si sale bien, navegamos la
+    // pestaña y cerramos el modal en el acto (al volver de WhatsApp ya no
+    // está abierto, salvo que toque el botón de consultar de nuevo).
+    const tab = window.open("", "_blank");
+    if (!tab) {
+      setError(
+        "Tu navegador bloqueó la ventana emergente. Usá el enlace de abajo para ir directo."
+      );
+      setSubmitting(false);
+      return;
     }
+    tab.opener = null;
 
     setSubmitting(true);
     setError("");
 
-    try {
-      const res = await fetch("/api/leads", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: cleanName,
-          email: cleanEmail,
-          phone: cleanPhone,
-          message: message.trim(),
-          instrumentId: target.instrumentId,
-          instrumentName: target.instrumentName,
-          source: target.instrumentId ? "producto" : "whatsapp",
-          website,
-        }),
-      });
-
-      if (!res.ok) {
-        // WhatsApp ya está abierto: avisamos que los datos no se guardaron y
-        // dejamos reintentar sin cerrar el formulario.
-        setError(
-          "Abrimos WhatsApp, pero no pudimos guardar tus datos. Probá de nuevo o seguí por el chat."
-        );
-        setSubmitting(false);
-        return;
-      }
-
-      close();
-    } catch (submitError) {
-      console.error("[lead-capture] no se pudo registrar la consulta:", submitError);
+    const saved = await saveLead(cleanName, cleanEmail, cleanPhone);
+    if (!saved) {
+      tab.close();
       setError(
-        "Abrimos WhatsApp, pero no pudimos guardar tus datos. Probá de nuevo o seguí por el chat."
+        "No pudimos guardar tus datos, así que todavía no abrimos WhatsApp. Probá de nuevo."
       );
       setSubmitting(false);
+      return;
     }
+
+    tab.location.href = target.href;
+    close();
   }
 
   if (!target) return null;
@@ -351,7 +353,15 @@ export default function LeadCaptureGate() {
             target="_blank"
             rel="noopener noreferrer"
             data-lead-bypass="true"
-            onClick={close}
+            onClick={() => {
+              // Salida directa (p. ej. popup bloqueado): si el usuario
+              // completó datos, intentamos guardarlos igual sin impedir
+              // que WhatsApp se abra. El modal se cierra en todos los casos.
+              if (name.trim().length >= 2 && (email.trim() || phone.trim())) {
+                void saveLead(name.trim(), email.trim(), phone.trim());
+              }
+              close();
+            }}
             className="block w-full rounded-full border border-white/10 px-4 py-2.5 text-center text-sm font-medium text-zinc-300 transition-colors hover:border-white/25 hover:text-foreground"
           >
             Ir directo sin dejar datos
