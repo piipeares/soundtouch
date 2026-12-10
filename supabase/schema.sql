@@ -1,4 +1,5 @@
--- SoundTouch Instrumentos — schema de usuarios y favoritos
+-- SoundTouch Instrumentos — schema de users, favorites, instruments, leads y
+-- reservations.
 --
 -- Cómo usarlo:
 --   1. Entrá a tu proyecto de Supabase → SQL Editor → New query.
@@ -41,7 +42,85 @@ create index if not exists favorites_user_email_idx
   on public.favorites (user_email);
 
 -- ---------------------------------------------------------------------------
+-- Catálogo de instrumentos
+-- El payload completo vive en `data` (jsonb): el shape lo define el tipo
+-- Instrument de TypeScript y puede evolucionar sin migraciones por columna.
+-- `sort_order` conserva el orden curado del seed y de las altas del admin.
+-- Idempotente: se puede correr varias veces sin perder datos.
+-- ---------------------------------------------------------------------------
+create table if not exists public.instruments (
+  id text primary key,
+  data jsonb not null,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists instruments_sort_order_idx
+  on public.instruments (sort_order, created_at);
+
+-- ---------------------------------------------------------------------------
+-- Leads / consultas
+-- Se registra el interesado ANTES de derivarlo a WhatsApp, así el panel puede
+-- mostrar todas las consultas recibidas aunque la conversación siga en el
+-- teléfono. `instrument_id` / `instrument_name` son opcionales: los CTAs
+-- generales (hero, contacto) no tienen producto asociado.
+-- ---------------------------------------------------------------------------
+create table if not exists public.leads (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  email text,
+  phone text,
+  instrument_id text,
+  instrument_name text,
+  message text,
+  source text not null default 'whatsapp',
+  status text not null default 'nuevo',
+  created_at timestamptz not null default now()
+);
+
+create index if not exists leads_created_at_idx
+  on public.leads (created_at desc);
+
+create index if not exists leads_status_idx
+  on public.leads (status);
+
+-- ---------------------------------------------------------------------------
+-- Reservas / señas (Reserva Flex + Mercado Pago)
+-- `status` refleja el ciclo de vida del pago: pending → approved | rejected |
+-- expired | cancelled. `amount` es el monto de la seña en la moneda elegida.
+-- ---------------------------------------------------------------------------
+create table if not exists public.reservations (
+  id uuid primary key default gen_random_uuid(),
+  instrument_id text not null,
+  instrument_name text not null,
+  user_email text,
+  customer_name text,
+  customer_phone text,
+  amount numeric(12, 2) not null,
+  currency text not null default 'ARS',
+  deposit_percent numeric(5, 2),
+  status text not null default 'pending',
+  mp_preference_id text,
+  mp_payment_id text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists reservations_created_at_idx
+  on public.reservations (created_at desc);
+
+create index if not exists reservations_user_email_idx
+  on public.reservations (user_email);
+
+create index if not exists reservations_status_idx
+  on public.reservations (status);
+
+-- ---------------------------------------------------------------------------
 -- RLS: habilitado y sin policies → acceso público denegado.
 -- ---------------------------------------------------------------------------
 alter table public.users enable row level security;
 alter table public.favorites enable row level security;
+alter table public.instruments enable row level security;
+alter table public.leads enable row level security;
+alter table public.reservations enable row level security;
